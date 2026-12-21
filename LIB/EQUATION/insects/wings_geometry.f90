@@ -171,6 +171,11 @@ subroutine draw_wing(xx0, ddx, mask, mask_color, us, Insect, color_wing, wingID,
             call draw_wing_polygon(xx0, ddx, mask, mask_color, us, Insect, color_wing, wingID, M_g2b, M_b2w, &
                 x_pivot_b, rot_rel_wing_w)
 
+          case ("meshed_wing")
+            ! polygon can be an arbitrily shaped wing with coordinates given in the ini-file
+            call draw_wing_mesh(xx0, ddx, mask, mask_color, us, Insect, color_wing, wingID, M_g2b, M_b2w, &
+                x_pivot_b, rot_rel_wing_w)
+
           case default
             call abort(26111901, "The wing-ini-setup has a TYPE setting that the code does not know: "//trim(adjustl(Insect%Wings(wingID)%WingShapeType)))
         end select
@@ -1145,6 +1150,343 @@ subroutine draw_wing_bristled(xx0, ddx, mask, mask_color, us,Insect,color_wing,w
     endif
 
 end subroutine draw_wing_bristled
+
+
+subroutine draw_wing_mesh(xx0, ddx, mask, mask_color, us, Insect, color_wing, wingID, M_g2b, M_b2w, x_pivot_b,rot_rel_wing_w)
+    implicit none
+
+    type(diptera), intent(inout) :: Insect
+    real(kind=rk), intent(in) :: xx0(1:3), ddx(1:3)
+    real(kind=rk), intent(inout) :: mask(0:,0:,0:), mask_color(0:,0:,0:)
+    real(kind=rk), intent(inout) :: us(0:,0:,0:,1:)
+    integer(kind=2), intent(in) :: color_wing, wingID
+    real(kind=rk), intent(in) :: M_g2b(1:3,1:3), M_b2w(1:3,1:3), x_pivot_b(1:3), rot_rel_wing_w(1:3)
+    real(kind=rk) :: P1(1:3), P2(1:3), P3(1:3), E1(1:3), E2(1:3), M_b2g(1:3,1:3), M_w2b(1:3,1:3), trinorm(1:3), T(1:3)
+    real(kind=rk) :: vel1(1:3), vel2(1:3), vel3(1:3)
+    real(kind=rk) :: P1_b(1:3), P2_b(1:3), P3_b(1:3)
+    real(kind=rk) :: P1_g(1:3), P2_g(1:3), P3_g(1:3), pad
+    real(kind=rk) :: x_g(1:3), x_b(1:3), x_w(1:3), x_proj(1:3), dist_inplane, dist_outplane, mask_value, phi, v_tmp(1:3)
+    integer(kind=ik) :: ix, iy, iz, n, xmin, xmax, ymin, ymax, zmin, zmax
+
+    integer(kind=ik) :: nid(1:3)      ! add to the declarations
+
+    real(kind=rk) :: v0(1:3), v1(1:3), v2(1:3)
+    real(kind=rk) :: d00, d01, d11, d20, d21, denom, u, v, w
+    !write(*,*) "meshing", maxval(abs(Insect%wings(wingID)%node_positions_int)), minval(abs(Insect%wings(wingID)%node_positions_int))
+    !-----------------------------------------------------------------------------
+    ! code for actual polygon wing
+    !-----------------------------------------------------------------------------
+    ! Reverse transformations:
+    ! usual point transform: global -> body -> wing
+    ! here we need:          wing -> body -> global
+    M_w2b = transpose(M_b2w)
+    M_b2g = transpose(M_g2b)
+    
+    pad = 0.5_rk*Insect%wings(wingID)%WingThickness + Insect%safety 
+
+    do n = 0, size(Insect%wings(wingID)%elements, 2)-1
+
+        nid(1:3) = Insect%wings(wingID)%elements(0:2, n)   ! file is 0-based
+
+        ! load triangle vertices and the velocity at each vertex
+
+        P1 = Insect%wings(wingID)%node_positions_int(0:2, nid(1))
+        P2 = Insect%wings(wingID)%node_positions_int(0:2, nid(2))
+        P3 = Insect%wings(wingID)%node_positions_int(0:2, nid(3))
+
+        vel1 = Insect%wings(wingID)%node_velocities_int(0:2, nid(1))
+        vel2 = Insect%wings(wingID)%node_velocities_int(0:2, nid(2))
+        vel3 = Insect%wings(wingID)%node_velocities_int(0:2, nid(3))
+
+
+        P1_b = MATMUL(M_w2b, P1) + x_pivot_b
+        P2_b = MATMUL(M_w2b, P2) + x_pivot_b
+        P3_b = MATMUL(M_w2b, P3) + x_pivot_b
+
+        ! describe triangle in th global COS
+
+        P1_g = MATMUL(M_b2g, P1_b) + Insect%xc_body_g
+        P2_g = MATMUL(M_b2g, P2_b) + Insect%xc_body_g
+        P3_g = MATMUL(M_b2g, P3_b) + Insect%xc_body_g
+
+        E1 = P2_g - P1_g
+        E2 = P3_g - P1_g
+
+        trinorm(1) = E1(2)*E2(3) - E1(3)*E2(2)
+        trinorm(2) = E1(3)*E2(1) - E1(1)*E2(3)
+        trinorm(3) = E1(1)*E2(2) - E1(2)*E2(1)
+
+        trinorm = trinorm / sqrt(trinorm(1)**2 + trinorm(2)**2 + trinorm(3)**2)
+
+        ! calculate normal extrusion in one dirction, from the midplane
+        T = trinorm * Insect%wings(wingID)%WingThickness
+
+        ! calculate barycentric coefficients that do not depend on the point we're calculating
+        v0 = P2 - P1
+        v1 = P3 - P1
+        d00 = v0(1) ** 2 + v0(2) ** 2 + v0(3) ** 2 
+        d01 = v0(1) * v1(1) + v0(2) * v1(2) + v0(3) * v1(3)
+        d11 = v1(1) * v1(1) + v1(2) * v1(2) + v1(3) * v1(3)  
+        denom = d00 * d11 - d01 * d01
+
+        ! define the bounding coordinates of the triangle. because T could change normal direction. check whoch direction is infact representative of the nmax/min
+        xmin = min(max(int(FLOOR((min(P1_g(1), P2_g(1), P3_g(1)) - T(1) - xx0(1))/ddx(1))), g), max(int(FLOOR((min(P1_g(1), P2_g(1), P3_g(1)) + T(1) - xx0(1))/ddx(1))), g))
+        ymin = min(max(int(FLOOR((min(P1_g(2), P2_g(2), P3_g(2)) - T(2) - xx0(2))/ddx(2))), g), max(int(FLOOR((min(P1_g(2), P2_g(2), P3_g(2)) + T(2) - xx0(2))/ddx(2))), g))
+        zmin = min(max(int(FLOOR((min(P1_g(3), P2_g(3), P3_g(3)) - T(3) - xx0(3))/ddx(3))), g), max(int(FLOOR((min(P1_g(3), P2_g(3), P3_g(3)) + T(3) - xx0(3))/ddx(3))), g))
+
+        xmax = max(min(int(CEILING((max(P1_g(1), P2_g(1), P3_g(1)) - T(1) - xx0(1))/ddx(1))), size(mask,1)-1-g), min(int(CEILING((max(P1_g(1), P2_g(1), P3_g(1)) + T(1) - xx0(1))/ddx(1))), size(mask,1)-1-g))
+        ymax = max(min(int(CEILING((max(P1_g(2), P2_g(2), P3_g(2)) - T(2) - xx0(2))/ddx(2))), size(mask,2)-1-g), min(int(CEILING((max(P1_g(2), P2_g(2), P3_g(2)) + T(2) - xx0(2))/ddx(2))), size(mask,2)-1-g))
+        zmax = max(min(int(CEILING((max(P1_g(3), P2_g(3), P3_g(3)) - T(3) - xx0(3))/ddx(3))), size(mask,3)-1-g), min(int(CEILING((max(P1_g(3), P2_g(3), P3_g(3)) + T(3) - xx0(3))/ddx(3))), size(mask,3)-1-g))      !xmin = g
+
+
+        !xmax = size(mask,1)-1-g
+        !ymax = size(mask,1)-1-g
+        !zmax = size(mask,1)-1-g
+
+        do iz = zmin, zmax
+            x_g(3) = xx0(3) + dble(iz)*ddx(3)
+            do iy = ymin, ymax
+                x_g(2) = xx0(2) + dble(iy)*ddx(2)
+                do ix = xmin, xmax
+                    x_g(1) = xx0(1) + dble(ix)*ddx(1)
+                    
+
+                    ! ! Now we are in the wing coordinates, project the point the the plane in which the triangle lies so we can calculate the distance from the triangle.
+
+                    ! x_proj = x_g - DOT_PRODUCT(x_g - P1_g, trinorm) * trinorm
+                    ! dist_inplane = pointTriangleDistance_unsigned(P1_g, P2_g, P3_g, x_proj)
+
+                    ! ! calculate the unsigned distance from the plane in which the triangle lies
+                    ! dist_outplane = dabs(DOT_PRODUCT(x_g - P1_g, trinorm))
+
+
+                    ! if (dist_outplane < Insect%wings(wingID)%WingThickness * 0.5) then
+                    !     ! point lies in the plane
+                    !     if (dabs(dist_inplane) < Insect%safety) then
+                    !         ! point lies in the plane AND within the triangle
+                    !         phi = 0.0_rk
+                    !     else
+                    !         ! distance from the side faces of the prism
+                    !         phi = dist_inplane
+                    !     end if
+                    ! else
+                    !     if (dabs(dist_inplane) < Insect%safety) then
+                    !         ! distance from the top/bottom surface of the prism
+                    !         phi=dist_outplane
+                    !     else
+                    !         ! distance from the corners of the prism
+                    !         phi = sqrt(dist_inplane ** 2 + dist_outplane ** 2)
+                    !     end if
+                    ! end if
+
+                    phi=pointTriangleDistance_unsigned(P1_g, P2_g, P3_g, x_g) - Insect%wings(wingID)%WingThickness * 0.5
+                    mask_value = step(phi, 0.0_rk, Insect%L_smooth, Insect%safety,  Insect%smoothing_type_int)
+
+                    ! update only if the new mask value is higher than the one before
+                    if ((mask_value > mask(ix,iy,iz)) .and. (mask_value>0.0_rk)) then
+                        mask(ix,iy,iz) = mask_value
+
+                        x_b = MATMUL(M_g2b, x_g - Insect%xc_body_g)
+                        x_w = MATMUL(M_b2w, x_b - x_pivot_b)
+
+                        v_tmp(1) = rot_rel_wing_w(2)*x_w(3)-rot_rel_wing_w(3)*x_w(2)
+                        v_tmp(2) = rot_rel_wing_w(3)*x_w(1)-rot_rel_wing_w(1)*x_w(3)
+                        v_tmp(3) = rot_rel_wing_w(1)*x_w(2)-rot_rel_wing_w(2)*x_w(1)
+
+                        ! add (interpolated) deformation
+                        ! Barycentric interpolation: calculate interpolation coefficients
+                        v2 = x_w - P1
+                        d20 = v0(1) * v2(1) + v0(2) * v2(2) + v0(3) * v2(3)
+                        d21 = v1(1) * v2(1) + v1(2) * v2(2) + v1(3) * v2(3)
+
+                        ! calculate Barycentric coordinates
+
+                        v = (d11 * d20 - d01 * d21) / denom
+                        w = (d00 * d21 - d01 * d20) / denom
+                        u = 1.0_rk - v - w
+
+                        ! barycentric interpolation of the deformation velocity between vertices
+
+                        v_tmp = v_tmp + u * vel1 + v * vel2 + w * vel3
+
+                        us(ix,iy,iz,1:3) = matmul(transpose(M_b2w), v_tmp)
+                    end if
+
+
+                end do
+            end do      
+        end do
+    end do 
+end subroutine draw_wing_mesh
+
+
+
+subroutine draw_wing_mesh_prismatic(xx0, ddx, mask, mask_color, us, Insect, color_wing, wingID, M_g2b, M_b2w, x_pivot_b,rot_rel_wing_w)
+    implicit none
+
+    type(diptera), intent(inout) :: Insect
+    real(kind=rk), intent(in) :: xx0(1:3), ddx(1:3)
+    real(kind=rk), intent(inout) :: mask(0:,0:,0:), mask_color(0:,0:,0:)
+    real(kind=rk), intent(inout) :: us(0:,0:,0:,1:)
+    integer(kind=2), intent(in) :: color_wing, wingID
+    real(kind=rk), intent(in) :: M_g2b(1:3,1:3), M_b2w(1:3,1:3), x_pivot_b(1:3), rot_rel_wing_w(1:3)
+    real(kind=rk) :: P1(1:3), P2(1:3), P3(1:3), E1(1:3), E2(1:3), M_b2g(1:3,1:3), M_w2b(1:3,1:3), trinorm(1:3), T(1:3)
+    real(kind=rk) :: vel1(1:3), vel2(1:3), vel3(1:3)
+    real(kind=rk) :: P1_b(1:3), P2_b(1:3), P3_b(1:3)
+    real(kind=rk) :: P1_g(1:3), P2_g(1:3), P3_g(1:3), pad
+    real(kind=rk) :: x_g(1:3), x_b(1:3), x_w(1:3), x_proj(1:3), dist_inplane, dist_outplane, mask_value, phi, v_tmp(1:3)
+    integer(kind=ik) :: ix, iy, iz, n, xmin, xmax, ymin, ymax, zmin, zmax
+
+    integer(kind=ik) :: nid(1:3)      ! add to the declarations
+
+    real(kind=rk) :: v0(1:3), v1(1:3), v2(1:3)
+    real(kind=rk) :: d00, d01, d11, d20, d21, denom, u, v, w
+    !write(*,*) "meshing", maxval(abs(Insect%wings(wingID)%node_positions_int)), minval(abs(Insect%wings(wingID)%node_positions_int))
+    !-----------------------------------------------------------------------------
+    ! code for actual polygon wing
+    !-----------------------------------------------------------------------------
+    ! Reverse transformations:
+    ! usual point transform: global -> body -> wing
+    ! here we need:          wing -> body -> global
+    M_w2b = transpose(M_b2w)
+    M_b2g = transpose(M_g2b)
+    
+    pad = 0.5_rk*Insect%wings(wingID)%WingThickness + Insect%safety 
+
+    do n = 0, size(Insect%wings(wingID)%elements, 2)-1
+
+        nid(1:3) = Insect%wings(wingID)%elements(0:2, n)   ! file is 0-based
+
+        ! load triangle vertices and the velocity at each vertex
+
+        P1 = Insect%wings(wingID)%node_positions_int(0:2, nid(1))
+        P2 = Insect%wings(wingID)%node_positions_int(0:2, nid(2))
+        P3 = Insect%wings(wingID)%node_positions_int(0:2, nid(3))
+
+        vel1 = Insect%wings(wingID)%node_velocities_int(0:2, nid(1))
+        vel2 = Insect%wings(wingID)%node_velocities_int(0:2, nid(2))
+        vel3 = Insect%wings(wingID)%node_velocities_int(0:2, nid(3))
+
+
+        P1_b = MATMUL(M_w2b, P1) + x_pivot_b
+        P2_b = MATMUL(M_w2b, P2) + x_pivot_b
+        P3_b = MATMUL(M_w2b, P3) + x_pivot_b
+
+        ! describe triangle in th global COS
+
+        P1_g = MATMUL(M_b2g, P1_b) + Insect%xc_body_g
+        P2_g = MATMUL(M_b2g, P2_b) + Insect%xc_body_g
+        P3_g = MATMUL(M_b2g, P3_b) + Insect%xc_body_g
+
+        E1 = P2_g - P1_g
+        E2 = P3_g - P1_g
+
+        trinorm(1) = E1(2)*E2(3) - E1(3)*E2(2)
+        trinorm(2) = E1(3)*E2(1) - E1(1)*E2(3)
+        trinorm(3) = E1(1)*E2(2) - E1(2)*E2(1)
+
+        trinorm = trinorm / sqrt(trinorm(1)**2 + trinorm(2)**2 + trinorm(3)**2)
+
+        ! calculate normal extrusion in one dirction, from the midplane
+        T = trinorm * Insect%wings(wingID)%WingThickness
+
+        ! calculate barycentric coefficients that do not depend on the point we're calculating
+        v0 = P2 - P1
+        v1 = P3 - P1
+        d00 = v0(1) ** 2 + v0(2) ** 2 + v0(3) ** 2 
+        d01 = v0(1) * v1(1) + v0(2) * v1(2) + v0(3) * v1(3)
+        d11 = v1(1) * v1(1) + v1(2) * v1(2) + v1(3) * v1(3)  
+        denom = d00 * d11 - d01 * d01
+
+        ! define the bounding coordinates of the triangle. because T could change normal direction. check whoch direction is infact representative of the nmax/min
+        xmin = min(max(int(FLOOR((min(P1_g(1), P2_g(1), P3_g(1)) - T(1) - xx0(1))/ddx(1))), g), max(int(FLOOR((min(P1_g(1), P2_g(1), P3_g(1)) + T(1) - xx0(1))/ddx(1))), g))
+        ymin = min(max(int(FLOOR((min(P1_g(2), P2_g(2), P3_g(2)) - T(2) - xx0(2))/ddx(2))), g), max(int(FLOOR((min(P1_g(2), P2_g(2), P3_g(2)) + T(2) - xx0(2))/ddx(2))), g))
+        zmin = min(max(int(FLOOR((min(P1_g(3), P2_g(3), P3_g(3)) - T(3) - xx0(3))/ddx(3))), g), max(int(FLOOR((min(P1_g(3), P2_g(3), P3_g(3)) + T(3) - xx0(3))/ddx(3))), g))
+
+        xmax = max(min(int(CEILING((max(P1_g(1), P2_g(1), P3_g(1)) - T(1) - xx0(1))/ddx(1))), size(mask,1)-1-g), min(int(CEILING((max(P1_g(1), P2_g(1), P3_g(1)) + T(1) - xx0(1))/ddx(1))), size(mask,1)-1-g))
+        ymax = max(min(int(CEILING((max(P1_g(2), P2_g(2), P3_g(2)) - T(2) - xx0(2))/ddx(2))), size(mask,2)-1-g), min(int(CEILING((max(P1_g(2), P2_g(2), P3_g(2)) + T(2) - xx0(2))/ddx(2))), size(mask,2)-1-g))
+        zmax = max(min(int(CEILING((max(P1_g(3), P2_g(3), P3_g(3)) - T(3) - xx0(3))/ddx(3))), size(mask,3)-1-g), min(int(CEILING((max(P1_g(3), P2_g(3), P3_g(3)) + T(3) - xx0(3))/ddx(3))), size(mask,3)-1-g))      !xmin = g
+
+
+        !xmax = size(mask,1)-1-g
+        !ymax = size(mask,1)-1-g
+        !zmax = size(mask,1)-1-g
+
+        do iz = zmin, zmax
+            x_g(3) = xx0(3) + dble(iz)*ddx(3)
+            do iy = ymin, ymax
+                x_g(2) = xx0(2) + dble(iy)*ddx(2)
+                do ix = xmin, xmax
+                    x_g(1) = xx0(1) + dble(ix)*ddx(1)
+                    
+
+                    ! ! Now we are in the wing coordinates, project the point the the plane in which the triangle lies so we can calculate the distance from the triangle.
+
+                    ! x_proj = x_g - DOT_PRODUCT(x_g - P1_g, trinorm) * trinorm
+                    ! dist_inplane = pointTriangleDistance_unsigned(P1_g, P2_g, P3_g, x_proj)
+
+                    ! ! calculate the unsigned distance from the plane in which the triangle lies
+                    ! dist_outplane = dabs(DOT_PRODUCT(x_g - P1_g, trinorm))
+
+
+                    ! if (dist_outplane < Insect%wings(wingID)%WingThickness * 0.5) then
+                    !     ! point lies in the plane
+                    !     if (dabs(dist_inplane) < Insect%safety) then
+                    !         ! point lies in the plane AND within the triangle
+                    !         phi = 0.0_rk
+                    !     else
+                    !         ! distance from the side faces of the prism
+                    !         phi = dist_inplane
+                    !     end if
+                    ! else
+                    !     if (dabs(dist_inplane) < Insect%safety) then
+                    !         ! distance from the top/bottom surface of the prism
+                    !         phi=dist_outplane
+                    !     else
+                    !         ! distance from the corners of the prism
+                    !         phi = sqrt(dist_inplane ** 2 + dist_outplane ** 2)
+                    !     end if
+                    ! end if
+
+                    phi=pointTriangleDistance_unsigned(P1_g, P2_g, P3_g, x_g) - Insect%wings(wingID)%WingThickness * 0.5
+                    mask_value = step(phi, 0.0_rk, Insect%L_smooth, Insect%safety,  Insect%smoothing_type_int)
+
+                    ! update only if the new mask value is higher than the one before
+                    if ((mask_value > mask(ix,iy,iz)) .and. (mask_value>0.0_rk)) then
+                        mask(ix,iy,iz) = mask_value
+
+                        x_b = MATMUL(M_g2b, x_g - Insect%xc_body_g)
+                        x_w = MATMUL(M_b2w, x_b - x_pivot_b)
+
+                        v_tmp(1) = rot_rel_wing_w(2)*x_w(3)-rot_rel_wing_w(3)*x_w(2)
+                        v_tmp(2) = rot_rel_wing_w(3)*x_w(1)-rot_rel_wing_w(1)*x_w(3)
+                        v_tmp(3) = rot_rel_wing_w(1)*x_w(2)-rot_rel_wing_w(2)*x_w(1)
+
+                        ! add (interpolated) deformation
+                        ! Barycentric interpolation: calculate interpolation coefficients
+                        v2 = x_w - P1
+                        d20 = v0(1) * v2(1) + v0(2) * v2(2) + v0(3) * v2(3)
+                        d21 = v1(1) * v2(1) + v1(2) * v2(2) + v1(3) * v2(3)
+
+                        ! calculate Barycentric coordinates
+
+                        v = (d11 * d20 - d01 * d21) / denom
+                        w = (d00 * d21 - d01 * d20) / denom
+                        u = 1.0_rk - v - w
+
+                        ! barycentric interpolation of the deformation velocity between vertices
+
+                        v_tmp = v_tmp + u * vel1 + v * vel2 + w * vel3
+
+                        us(ix,iy,iz,1:3) = matmul(transpose(M_b2w), v_tmp)
+                    end if
+
+
+                end do
+            end do      
+        end do
+    end do 
+end subroutine draw_wing_mesh_prismatic
 
 
 !-------------------------------------------------------------------------------
@@ -2187,14 +2529,17 @@ subroutine Setup_WingShape_from_inifile( Insect, wingID, fname )
 
     type(inifile) :: ifile
     real(kind=rk), allocatable :: tmparray(:,:)
-    character(len=clong) :: type_str
+    character(len=clong) :: type_str,fname_mesh
     integer :: a,b
     integer(kind=2), intent(in) :: wingID ! wing id number
     real(kind=rk) :: init_thickness, dphi, theta2
     real(kind=rk), dimension(:), allocatable :: theta_i, R_i
     integer(kind=ik) :: i, j, n_radius, nfft_shape
+    integer(kind=ik) :: no_nodes, no_elems, n_times
+    integer(8) :: dims1(1:1), dims2(1:2), dims3(1:3)
     !KVN-2025>>>>>
     integer(kind=ik) :: a1,b1,c
+    integer(8) :: file_id
     !KVN-2025<<<<<
 
     if (root) then
@@ -2372,6 +2717,53 @@ subroutine Setup_WingShape_from_inifile( Insect, wingID, fname )
         if (root) then
             write(*,'("Polygon wing shape from ini-file: read ",i0," points from polygon_points")') a
         endif
+
+        
+        case("meshed_wing")
+
+            ! The meshed wing needs to read an HDF5 dataset describing
+            ! wing shape and deformation.
+
+            call read_param_mpi(ifile,"Wing","wing_shape",fname_mesh,"wing_geometry.hdf5")
+            call open_file_hdf5(fname_mesh, file_id, .false.)
+
+            call get_size_datafield(2, file_id, "topology/elements", dims2)
+            call get_size_datafield(1, file_id, "DATA/timeseries", dims1)
+            call get_size_datafield(3, file_id, "DATA/node_positions", dims3)
+
+            no_elems = int(dims2(2), ik)   ! see the note below
+            n_times  = int(dims1(1), ik)
+            no_nodes = int(dims3(2), ik)   ! see the note below
+            write(*,*) "elements:", no_elems, " times:", n_times, " positions:", no_nodes
+
+            ALLOCATE(Insect%Wings(wingID)%elements(0:2, 0:no_elems-1))
+            ALLOCATE(Insect%Wings(wingID)%time(0:n_times-1))
+            ALLOCATE(Insect%Wings(wingID)%node_positions(0:2, 0:no_nodes-1, 0:n_times-1))
+            ALLOCATE(Insect%Wings(wingID)%node_velocities(0:2, 0:no_nodes-1, 0:n_times-1))
+            ALLOCATE(Insect%Wings(wingID)%node_positions_int(0:2, 0:no_nodes-1))
+            ALLOCATE(Insect%Wings(wingID)%node_velocities_int(0:2, 0:no_nodes-1))
+
+            call read_dset_mpi_hdf5(file_id,"topology/elements", &
+                (/0,0/), (/2, no_elems-1/), &
+                Insect%Wings(wingID)%elements)
+
+            call read_dset_mpi_hdf5(file_id,"DATA/timeseries", &
+                (/0/), (/n_times-1/), &
+                Insect%Wings(wingID)%time)
+
+            call read_dset_mpi_hdf5(file_id,"DATA/node_positions", &
+                (/0,0,0/), (/2, no_nodes-1,n_times-1/), &
+                Insect%Wings(wingID)%node_positions)
+
+            call read_dset_mpi_hdf5(file_id,"DATA/node_velocities", &
+                (/0,0,0/), (/2, no_nodes-1,n_times-1/), &
+            Insect%Wings(wingID)%node_velocities)
+
+
+
+            write(*,*) "t:", minval(Insect%Wings(wingID)%time), maxval(Insect%Wings(wingID)%time)
+            write(*,*) "pos:", minval(Insect%Wings(wingID)%node_positions), maxval(Insect%Wings(wingID)%node_positions)
+            write(*,*) "elem:", minval(Insect%Wings(wingID)%elements), maxval(Insect%Wings(wingID)%elements)
 
       case default
         call abort(6652, "ini file for wing does not seem to be correct type...")
@@ -2599,6 +2991,7 @@ subroutine set_wing_bounding_box( Insect, wingID)
 
         Insect%Wings(wingID)%wing_bounding_box(1:4) = (/xmin, xmax, ymin, ymax/)
 
+      case("meshed_wing")
       case default
         call abort(300626001, "ini file for wing does not seem to be correct type...")
     end select
@@ -3063,3 +3456,307 @@ function f_same_side_point(x1,y1,x2,y2,x3,y3,x4,y4)
     endif
     f_same_side_point = rr
 end function f_same_side_point
+
+  ! same function, but returns sign using face-, vertex- and edgenormals
+    real(kind=rk) function pointTriangleDistance_unsigned(P1,P2,P3,point)
+        ! calculate distance between a point and a triangle in 3D
+        ! SYNTAX
+        !   dist = pointTriangleDistance(TRI,P)
+        !   [dist,PP0] = pointTriangleDistance(TRI,P)
+        !
+        ! DESCRIPTION
+        !   Calculate the distance of a given point P from a triangle TRI.
+        !   Point P is a row vector of the form 1x3. The triangle is a matrix
+        !   formed by three rows of points TRI = [P1P2P3] each of size 1x3.
+        !   dist = pointTriangleDistance(TRI,P) returns the distance of the point P
+        !   to the triangle TRI.
+        !   [dist,PP0] = pointTriangleDistance(TRI,P) additionally returns the
+        !   closest point PP0 to P on the triangle TRI.
+        !
+        ! Author: Gwendolyn Fischer
+        ! Release: 1.0
+        ! Release date: 09/02/02
+        ! Release: 1.1 Fixed Bug because of normalization
+        ! Release: 1.2 Fixed Bug because of typo in region 5 20101013
+        ! Release: 1.3 Fixed Bug because of typo in region 2 20101014
+
+        ! Possible extention could be a version tailored not to return the distance
+        ! and additionally the closest point, but instead return only the closest
+        ! point. Could lead to a small speed gain.
+
+        ! Example:
+        ! !! The Problem
+        ! P0 = [0.5 -0.3 0.5]
+        !
+        ! P1 = [0 -1 0]
+        ! P2 = [1  0 0]
+        ! P3 = [0  0 0]
+        !
+        ! vertices = [P1 P2 P3]
+        ! faces = [1 2 3]
+        !
+        ! !! The Engine
+        ! [dist,PP0] = pointTriangleDistance([P1P2P3],P0)
+        !
+        ! !! Visualization
+        ! [x,y,z] = sphere(20)
+        ! x = dist*x+P0(1)
+        ! y = dist*y+P0(2)
+        ! z = dist*z+P0(3)
+        !
+        ! figure
+        ! hold all
+        ! patch('Vertices',vertices,'Faces',faces,'FaceColor','r','FaceAlpha',0.8)
+        ! plot3(P0(1),P0(2),P0(3),'b*')
+        ! plot3(PP0(1),PP0(2),PP0(3),'*g')
+        ! surf(x,y,z,'FaceColor','b','FaceAlpha',0.3)
+        ! view(3)
+
+        ! The algorithm is based on
+        ! "David Eberly, 'Distance Between Point and Triangle in 3D',
+        ! Geometric Tools, LLC, (1999)"
+        ! http:\\www.geometrictools.com/Documentation/DistancePoint3Triangle3.pdf
+        !
+        !        ^t
+        !  \     |
+        !   \reg2|
+        !    \   |
+        !     \  |
+        !      \ |
+        !       \|
+        !        *P2
+        !        |\
+        !        | \
+        !  reg3  |  \ reg1
+        !        |   \
+        !        |reg0\
+        !        |     \
+        !        |      \ P1
+        ! -------*-------*------->s
+        !        |P0      \
+        !  reg4  | reg5    \ reg6
+        ! simplified to return the unsigned distance.
+        implicit none
+        real(kind=rk), dimension(1:3), intent(in) :: P1,P2,P3
+        real(kind=rk), dimension(1:3), intent(in) :: point
+        real(kind=rk), dimension(1:3) :: BB,EE0,EE1,DD
+        real(kind=rk) :: a,b,c,d,e,f,det,s,t,sqrDistance,tmp0,tmp1,numer,denom,invDet, sdot, tol_bary
+        integer(kind=ik) :: region
+
+        ! rewrite triangle in normal form
+        BB = P1
+        EE0 = P2-BB
+        EE1 = P3-BB
+
+
+        DD = BB - point
+        a = dot_product(EE0,EE0)
+        b = dot_product(EE0,EE1)
+        c = dot_product(EE1,EE1)
+        d = dot_product(EE0,DD)
+        e = dot_product(EE1,DD)
+        f = dot_product(DD,DD)
+
+
+
+        det = a*c - b*b ! do we have to use abs here?
+        s   = b*e - c*d
+        t   = b*d - a*e
+
+        ! if (abs(det) < 1.0d-16) then
+        !   pointTriangleDistance = 9.0d9
+        !   return
+        ! endif
+
+        region = -1
+
+        ! Terible tree of conditionals to determine in which region of the diagram
+        ! shown above the projection of the point into the triangle-plane lies.
+        if ((s+t) <= det) then
+            if (s < 0.0_rk) then
+                    !-------------------------------------------------------
+                    if (t < 0.0_rk) then
+                        !region4 (vertex)
+                        region = 4
+                        if (d < 0.0_rk) then
+                            t = 0.0_rk
+                            if (-d >= a) then
+                                s = 1.d0
+                                sqrDistance = a + 2.0_rk*d + f
+                            else
+                                s = -d/a
+                                sqrDistance = d*s + f
+                            endif
+                        else
+                            s = 0.0_rk
+                            if (e >= 0.0_rk) then
+                                t = 0.0_rk
+                                sqrDistance = f
+                            else
+                                if (-e >= c) then
+                                    t = 1.d0
+                                    sqrDistance = c + 2.0_rk*e + f
+                                else
+                                    t = -e/c
+                                    sqrDistance = e*t + f
+                                endif
+                            endif
+                        endif !of region 4
+                    !-------------------------------------------------------
+                    else
+                    ! region 3 (edge)
+                    region = 3
+                    s = 0.0_rk
+                    if (e >= 0.0_rk) then
+                        t = 0.0_rk
+                        sqrDistance = f
+                    else
+                        if (-e >= c) then
+                            t = 1.d0
+                            sqrDistance = c + 2.0_rk*e +f
+                        else
+                            t = -e/c
+                            sqrDistance = e*t + f
+                        endif
+                    endif
+                endif !of region 3
+                !-------------------------------------------------------
+            else
+                if (t < 0.0_rk) then
+                    ! region 5
+                    region = 5
+                    t = 0.0_rk
+                    if (d >= 0.0_rk) then
+                        s = 0.0_rk
+                        sqrDistance = f
+                    else
+                        if (-d >= a) then
+                            s = 1.d0
+                            sqrDistance = a + 2.0_rk*d + f! GF 20101013 fixed typo d*s ->2*d
+                        else
+                            s = -d/a
+                            sqrDistance = d*s + f
+                        endif
+                    endif
+                else
+                    ! region 0
+                    region = 0
+                    invDet = 1.d0/det
+                    s = s*invDet
+                    t = t*invDet
+                    sqrDistance = s*(a*s + b*t + 2.0_rk*d) &
+                    + t*(b*s + c*t + 2.0_rk*e) + f
+                endif
+            endif
+        else
+            if (s < 0.0_rk) then
+                ! region 2
+                region = 2
+                tmp0 = b + d
+                tmp1 = c + e
+                if (tmp1 > tmp0) then ! minimum on edge s+t=1
+                    numer = tmp1 - tmp0
+                    denom = a - 2.0_rk*b + c
+                    if (numer >= denom) then
+                        s = 1.d0
+                        t = 0.0_rk
+                        sqrDistance = a + 2.0_rk*d + f ! GF 20101014 fixed typo 2*b -> 2*d
+                    else
+                        s = numer/denom
+                        t = 1.d0-s
+                        sqrDistance = s*(a*s + b*t + 2.0_rk*d) &
+                        + t*(b*s + c*t + 2.0_rk*e) + f
+                    endif
+                else          ! minimum on edge s=0
+                    s = 0.0_rk
+                    if (tmp1 <= 0.0_rk) then
+                        t = 1.d0
+                        sqrDistance = c + 2.0_rk*e + f
+                    else
+                        if (e >= 0.0_rk) then
+                            t = 0.0_rk
+                            sqrDistance = f
+                        else
+                            t = -e/c
+                            sqrDistance = e*t + f
+                        endif
+                    endif
+                endif !of region 2
+            else
+                if (t < 0.0_rk) then
+                    region = 6
+                    !region6
+                    tmp0 = b + e
+                    tmp1 = a + d
+                    if (tmp1 > tmp0) then
+                        numer = tmp1 - tmp0
+                        denom = a-2.0_rk*b+c
+                        if (numer >= denom) then
+                            t = 1.d0
+                            s = 0.0_rk
+                            sqrDistance = c + 2.0_rk*e + f
+                        else
+                            t = numer/denom
+                            s = 1.d0 - t
+                            sqrDistance = s*(a*s + b*t + 2.0_rk*d) &
+                            + t*(b*s + c*t + 2.0_rk*e) + f
+                        endif
+                    else
+                        t = 0.0_rk
+                        if (tmp1 <= 0) then
+                            s = 1.d0
+                            sqrDistance = a + 2.0_rk*d + f
+                        else
+                            if (d >= 0.0_rk) then
+                                s = 0.0_rk
+                                sqrDistance = f
+                            else
+                                s = -d/a
+                                sqrDistance = d*s + f
+                            endif
+                        endif
+                    endif
+                    !end region 6
+                else
+                    ! region 1
+                    region = 1
+                    numer = c + e - b - d
+                    if (numer <= 0.0_rk) then
+                        s = 0.0_rk
+                        t = 1.d0
+                        sqrDistance = c + 2.0_rk*e + f
+                    else
+                        denom = a - 2.0_rk*b + c
+                        if (numer >= denom) then
+                            s = 1.d0
+                            t = 0.0_rk
+                            sqrDistance = a + 2.0_rk*d + f
+                        else
+                            s = numer/denom
+                            t = 1-s
+                            sqrDistance = s*(a*s + b*t + 2.0_rk*d) &
+                            + t*(b*s + c*t + 2.0_rk*e) + f
+                        endif
+                    endif !of region 1
+                endif
+            endif
+        endif
+
+        ! account for numerical round-off error
+        if (sqrDistance < 0.0_rk) then
+            sqrDistance = 0.0_rk
+        endif
+
+        ! closest point on triangle
+        DD = BB + s*EE0 + t*EE1;
+
+        ! Closest point on triangle.
+        DD = BB + s*EE0 + t*EE1
+
+        ! Vector from closest point to query point.
+        DD = point - DD
+
+        pointTriangleDistance_unsigned = dsqrt(sqrDistance)
+
+
+    end function

@@ -5,6 +5,7 @@ module module_insects
    use module_t_files
    use module_stl_file_reader
    use module_geometry
+   use module_hdf5_wrapper
 
    implicit none
 
@@ -114,6 +115,15 @@ module module_insects
       logical :: bristles_simplex = .false.
       integer(kind=ik) :: n_bristles
       real(kind=rk), allocatable :: bristles_coords(:,:)
+
+
+      real(kind=rk), ALLOCATABLE, dimension(:) :: time
+      integer(kind=ik), ALLOCATABLE, dimension(:, :) :: elements
+      real(kind=rk), ALLOCATABLE, dimension(:, :, :) :: node_positions
+      real(kind=rk), ALLOCATABLE, dimension(:, :, :) :: node_velocities
+      real(kind=rk), ALLOCATABLE, dimension(:, :) :: node_positions_int
+      real(kind=rk), ALLOCATABLE, dimension(:, :) :: node_velocities_int
+      real(kind=rk), ALLOCATABLE, dimension(:, :) :: interp_weights
 
       ! !KVN-2025>>>>>
       ! ! NOTE: prescribed wing deformation is untested work in progress! -TE 02/2026

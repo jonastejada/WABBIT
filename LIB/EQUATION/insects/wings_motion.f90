@@ -3,6 +3,7 @@
 !-------------------------------------------------------------------------------
 subroutine FlappingMotionWrap ( time, Insect, wingID )
   use module_insects_integration_flusi_wabbit
+  use module_hdf5_wrapper
   implicit none
 
   real(kind=rk),intent(in) :: time
@@ -35,6 +36,8 @@ subroutine FlappingMotionWrap ( time, Insect, wingID )
       ! the hind wings are regularly computed with prescribed motion
 
     endif
+  
+  call MeshMotion(time, Insect)
 
 end subroutine FlappingMotionWrap
 
@@ -982,3 +985,32 @@ case ("revolving-set3-degree")
   end select
 
 end subroutine FlappingMotion
+
+
+
+subroutine MeshMotion(time, Insect)
+
+  real(kind=rk), INTENT(IN) :: time
+  TYPE(diptera), INTENT(INOUT) :: Insect
+  
+  INTEGER(kind=ik) :: wingID, i, j, k
+  INTEGER(kind=ik) :: d
+
+  ! loop through nodes, interpolating their new position based on the current timesetp
+  do wingID=1, 4
+    if (Insect%wings(wingID)%WingShapeType == "meshed_wing") then
+      do i = 0, size(Insect%Wings(wingID)%node_positions_int, 2)-1
+        do d=0, 2
+          call hermite1d(size(Insect%Wings(wingID)%time), &                ! number of samples
+                Insect%Wings(wingID)%time, &                                  ! xphi: sample times
+                Insect%Wings(wingID)%node_positions(d,i,:), &                 ! phi
+                Insect%Wings(wingID)%node_velocities(d,i,:), &                ! dpdx
+                time, &                                                ! where to interpolate
+                Insect%Wings(wingID)%node_positions_int(d,i), &               ! phi_interp
+                Insect%Wings(wingID)%node_velocities_int(d,i))                ! dpdx_interp
+        end do
+      end do
+    end if
+  end do
+
+end subroutine MeshMotion
