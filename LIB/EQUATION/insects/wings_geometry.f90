@@ -1164,8 +1164,10 @@ subroutine draw_wing_mesh(xx0, ddx, mask, mask_color, us, Insect, color_wing, wi
     real(kind=rk) :: P1(1:3), P2(1:3), P3(1:3), E1(1:3), E2(1:3), M_b2g(1:3,1:3), M_w2b(1:3,1:3), trinorm(1:3), T(1:3)
     real(kind=rk) :: vel1(1:3), vel2(1:3), vel3(1:3)
     real(kind=rk) :: P1_b(1:3), P2_b(1:3), P3_b(1:3)
-    real(kind=rk) :: P1_g(1:3), P2_g(1:3), P3_g(1:3), pad
-    real(kind=rk) :: x_g(1:3), x_b(1:3), x_w(1:3), x_proj(1:3), dist_inplane, dist_outplane, mask_value, phi, v_tmp(1:3)
+    real(kind=rk) :: P1_g(1:3), P2_g(1:3), P3_g(1:3)
+    real(kind=rk) :: tmp_1(1:3), tmp_2(1:3), tmp_3(1:3), norm(1:3)
+    real(kind=rk) :: xhi, xlo, yhi, ylo, zhi, zlo, cos123(1:3), tripadding(1:3)
+    real(kind=rk) :: x_g(1:3), x_b(1:3), x_w(1:3), x_proj(1:3), dist_inplane, dist_outplane, mask_value, phi, v_tmp(1:3), x_ic_g(1:3)
     integer(kind=ik) :: ix, iy, iz, n, xmin, xmax, ymin, ymax, zmin, zmax
 
     integer(kind=ik) :: nid(1:3)      ! add to the declarations
@@ -1182,7 +1184,6 @@ subroutine draw_wing_mesh(xx0, ddx, mask, mask_color, us, Insect, color_wing, wi
     M_w2b = transpose(M_b2w)
     M_b2g = transpose(M_g2b)
     
-    pad = 0.5_rk*Insect%wings(wingID)%WingThickness + Insect%safety 
 
     do n = 0, size(Insect%wings(wingID)%elements, 2)-1
 
@@ -1209,8 +1210,13 @@ subroutine draw_wing_mesh(xx0, ddx, mask, mask_color, us, Insect, color_wing, wi
         P2_g = MATMUL(M_b2g, P2_b) + Insect%xc_body_g
         P3_g = MATMUL(M_b2g, P3_b) + Insect%xc_body_g
 
+
+        ! edge vector calculation
+
         E1 = P2_g - P1_g
         E2 = P3_g - P1_g
+
+        ! surface normal calculation
 
         trinorm(1) = E1(2)*E2(3) - E1(3)*E2(2)
         trinorm(2) = E1(3)*E2(1) - E1(1)*E2(3)
@@ -1219,7 +1225,7 @@ subroutine draw_wing_mesh(xx0, ddx, mask, mask_color, us, Insect, color_wing, wi
         trinorm = trinorm / sqrt(trinorm(1)**2 + trinorm(2)**2 + trinorm(3)**2)
 
         ! calculate normal extrusion in one dirction, from the midplane
-        T = trinorm * Insect%wings(wingID)%WingThickness
+        T = trinorm * (0.5 * Insect%Wings(wingID)%WingThickness + Insect%safety) 
 
         ! calculate barycentric coefficients that do not depend on the point we're calculating
         v0 = P2 - P1
@@ -1229,55 +1235,77 @@ subroutine draw_wing_mesh(xx0, ddx, mask, mask_color, us, Insect, color_wing, wi
         d11 = v1(1) * v1(1) + v1(2) * v1(2) + v1(3) * v1(3)  
         denom = d00 * d11 - d01 * d01
 
-        ! define the bounding coordinates of the triangle. because T could change normal direction. check whoch direction is infact representative of the nmax/min
-        xmin = min(max(int(FLOOR((min(P1_g(1), P2_g(1), P3_g(1)) - T(1) - xx0(1))/ddx(1))), g), max(int(FLOOR((min(P1_g(1), P2_g(1), P3_g(1)) + T(1) - xx0(1))/ddx(1))), g))
-        ymin = min(max(int(FLOOR((min(P1_g(2), P2_g(2), P3_g(2)) - T(2) - xx0(2))/ddx(2))), g), max(int(FLOOR((min(P1_g(2), P2_g(2), P3_g(2)) + T(2) - xx0(2))/ddx(2))), g))
-        zmin = min(max(int(FLOOR((min(P1_g(3), P2_g(3), P3_g(3)) - T(3) - xx0(3))/ddx(3))), g), max(int(FLOOR((min(P1_g(3), P2_g(3), P3_g(3)) + T(3) - xx0(3))/ddx(3))), g))
+        ! create the boundaries of the wing box.
+        ! within the min function: extend the boundary by the in 
+        ! the bounding box of the vertically extruded triangle (plus a safety)
 
-        xmax = max(min(int(CEILING((max(P1_g(1), P2_g(1), P3_g(1)) - T(1) - xx0(1))/ddx(1))), size(mask,1)-1-g), min(int(CEILING((max(P1_g(1), P2_g(1), P3_g(1)) + T(1) - xx0(1))/ddx(1))), size(mask,1)-1-g))
-        ymax = max(min(int(CEILING((max(P1_g(2), P2_g(2), P3_g(2)) - T(2) - xx0(2))/ddx(2))), size(mask,2)-1-g), min(int(CEILING((max(P1_g(2), P2_g(2), P3_g(2)) + T(2) - xx0(2))/ddx(2))), size(mask,2)-1-g))
-        zmax = max(min(int(CEILING((max(P1_g(3), P2_g(3), P3_g(3)) - T(3) - xx0(3))/ddx(3))), size(mask,3)-1-g), min(int(CEILING((max(P1_g(3), P2_g(3), P3_g(3)) + T(3) - xx0(3))/ddx(3))), size(mask,3)-1-g))      !xmin = g
+        ! calculate the incentre of the triangle (https://en.wikipedia.org/wiki/Incenter). Around this point, the extrusion is a constant distance in every angle around the point
+        x_ic_g = (NORM2(P3_g - P2_g)*P1_g + NORM2(P1_g - P3_g)*P2_g + NORM2(P2_g - P1_g)*P3_g) &
+       / (NORM2(P3_g - P2_g) + NORM2(P1_g - P3_g) + NORM2(P2_g - P1_g))
 
+        ! for the bounding box, scale the triangle with the barycentre as its origin, by a factor of 1 + safety to account for the wing thickness in the safety box.
+        tmp_1 = P1_g - x_ic_g
+        tmp_2 = P2_g - x_ic_g
+        tmp_3 = P3_g - x_ic_g
 
-        !xmax = size(mask,1)-1-g
-        !ymax = size(mask,1)-1-g
-        !zmax = size(mask,1)-1-g
+        norm(1) = SQRT(tmp_1(1) ** 2 + tmp_1(2) ** 2 + tmp_1(3) ** 2)
+        norm(2) = SQRT(tmp_2(1) ** 2 + tmp_2(2) ** 2 + tmp_2(3) ** 2)
+        norm(3) = SQRT(tmp_3(1) ** 2 + tmp_3(2) ** 2 + tmp_3(3) ** 2)
 
+        ! calculate the position of the new boundary points of the scaled (padded) triangle. The reason this is more complicated is due to the added radius
+        ! from our triangle SDF, which adds a padding of the constant radius t/2 around the entire triangle. To avoid clipping, we select a Triangle scaled by at least
+        ! this amount + safety.
+        ! First, we calculate the cosinuses of each angle (<P2,P1,P3, <P1,P2,P3, <P1,P3,P2). Do this using the dot product.
+
+        ! (P2, P1) dot (P3, P1) / [norm(P2, P1) dot norm(P3, P1)]
+        E1 = P2_g - P1_g
+        E2 = P3_g - P1_g
+        cos123(1) = DOT_PRODUCT(E1, E2) / (NORM2(E1) * NORM2(E2))
+        ! (P1, P2) dot (P3, P2) / [norm(P1, P2) dot norm(P2, P3)]
+        E1 = P1_g - P2_g
+        E2 = P3_g - P2_g
+        cos123(2) = DOT_PRODUCT(E1, E2) / (NORM2(E1) * NORM2(E2))
+        ! (P1, P3) dot (P2, P3) / [norm(P1, P3) dot norm(P2, P1)]
+        E1 = P1_g - P3_g
+        E2 = P2_g - P3_g
+        cos123(3) = DOT_PRODUCT(E1, E2) / (NORM2(E1) * NORM2(E2))
+
+        ! now, calculate the extruded distance of each vertex of a triangle which fully encloses a smaller triangle padded by the wing thickness.
+        tripadding(1) = (0.5_rk*Insect%wings(wingID)%WingThickness + Insect%safety) * sqrt(2.0_rk / (1.0_rk - cos123(1)))
+        tripadding(2) = (0.5_rk*Insect%wings(wingID)%WingThickness + Insect%safety) * sqrt(2.0_rk / (1.0_rk - cos123(2)))
+        tripadding(3) = (0.5_rk*Insect%wings(wingID)%WingThickness + Insect%safety) * sqrt(2.0_rk / (1.0_rk - cos123(3)))
+        
+        tmp_1 = P1_g + tripadding(1) * tmp_1 / norm(1)
+        tmp_2 = P2_g + tripadding(2) * tmp_2 / norm(2)
+        tmp_3 = P3_g + tripadding(3) * tmp_3 / norm(3)
+
+        xlo = min(tmp_1(1), tmp_2(1), tmp_3(1)) - dabs(T(1)) - xx0(1)
+        xhi = max(tmp_1(1), tmp_2(1), tmp_3(1)) + dabs(T(1)) - xx0(1)
+
+        ylo = min(tmp_1(2), tmp_2(2), tmp_3(2)) - dabs(T(2)) - xx0(2)
+        yhi = max(tmp_1(2), tmp_2(2), tmp_3(2)) + dabs(T(2)) - xx0(2)
+
+        zlo = min(tmp_1(3), tmp_2(3), tmp_3(3)) - dabs(T(3)) - xx0(3)
+        zhi = max(tmp_1(3), tmp_2(3), tmp_3(3)) + dabs(T(3)) - xx0(3)
+
+        ! define the bounding coordinates of the triangle. because T could change normal direction. check whoch direction is infact representative of max/min bounding box indices.
+        xmin = min(max(int(FLOOR(xlo/ddx(1))), g), max(int(FLOOR(xhi/ddx(1))), g))
+        ymin = min(max(int(FLOOR(ylo/ddx(2))), g), max(int(FLOOR(yhi/ddx(2))), g))
+        zmin = min(max(int(FLOOR(zlo/ddx(3))), g), max(int(FLOOR(zhi/ddx(3))), g))
+
+        xmax = max(min(int(CEILING(xhi/ddx(1))), size(mask,1)-1-g), min(int(CEILING(xhi/ddx(1))), size(mask,1)-1-g))
+        ymax = max(min(int(CEILING(yhi/ddx(2))), size(mask,2)-1-g), min(int(CEILING(yhi/ddx(2))), size(mask,2)-1-g))
+        zmax = max(min(int(CEILING(zhi/ddx(3))), size(mask,3)-1-g), min(int(CEILING(zhi/ddx(3))), size(mask,3)-1-g))
+
+        ! within the bounds of the wing box, calculate the triangle SDF.
         do iz = zmin, zmax
             x_g(3) = xx0(3) + dble(iz)*ddx(3)
             do iy = ymin, ymax
                 x_g(2) = xx0(2) + dble(iy)*ddx(2)
                 do ix = xmin, xmax
                     x_g(1) = xx0(1) + dble(ix)*ddx(1)
-                    
 
-                    ! ! Now we are in the wing coordinates, project the point the the plane in which the triangle lies so we can calculate the distance from the triangle.
-
-                    ! x_proj = x_g - DOT_PRODUCT(x_g - P1_g, trinorm) * trinorm
-                    ! dist_inplane = pointTriangleDistance_unsigned(P1_g, P2_g, P3_g, x_proj)
-
-                    ! ! calculate the unsigned distance from the plane in which the triangle lies
-                    ! dist_outplane = dabs(DOT_PRODUCT(x_g - P1_g, trinorm))
-
-
-                    ! if (dist_outplane < Insect%wings(wingID)%WingThickness * 0.5) then
-                    !     ! point lies in the plane
-                    !     if (dabs(dist_inplane) < Insect%safety) then
-                    !         ! point lies in the plane AND within the triangle
-                    !         phi = 0.0_rk
-                    !     else
-                    !         ! distance from the side faces of the prism
-                    !         phi = dist_inplane
-                    !     end if
-                    ! else
-                    !     if (dabs(dist_inplane) < Insect%safety) then
-                    !         ! distance from the top/bottom surface of the prism
-                    !         phi=dist_outplane
-                    !     else
-                    !         ! distance from the corners of the prism
-                    !         phi = sqrt(dist_inplane ** 2 + dist_outplane ** 2)
-                    !     end if
-                    ! end if
+                    ! We can stay in global coordinates, because the triangle coordinates are already expressed globally!
 
                     phi=pointTriangleDistance_unsigned(P1_g, P2_g, P3_g, x_g) - Insect%wings(wingID)%WingThickness * 0.5
                     mask_value = step(phi, 0.0_rk, Insect%L_smooth, Insect%safety,  Insect%smoothing_type_int)
@@ -1286,6 +1314,8 @@ subroutine draw_wing_mesh(xx0, ddx, mask, mask_color, us, Insect, color_wing, wi
                     if ((mask_value > mask(ix,iy,iz)) .and. (mask_value>0.0_rk)) then
                         mask(ix,iy,iz) = mask_value
 
+                        ! transform from global to wing coordinates in order to calculate the correct wing velocity
+
                         x_b = MATMUL(M_g2b, x_g - Insect%xc_body_g)
                         x_w = MATMUL(M_b2w, x_b - x_pivot_b)
 
@@ -1293,7 +1323,8 @@ subroutine draw_wing_mesh(xx0, ddx, mask, mask_color, us, Insect, color_wing, wi
                         v_tmp(2) = rot_rel_wing_w(3)*x_w(1)-rot_rel_wing_w(1)*x_w(3)
                         v_tmp(3) = rot_rel_wing_w(1)*x_w(2)-rot_rel_wing_w(2)*x_w(1)
 
-                        ! add (interpolated) deformation
+                        ! add (interpolated) deformation. The deformation is expressed in rigid wing coordinates, but the component introduced by a change
+                        ! in distance from the rigid wing plane has already been accounted for in the first step
                         ! Barycentric interpolation: calculate interpolation coefficients
                         v2 = x_w - P1
                         d20 = v0(1) * v2(1) + v0(2) * v2(2) + v0(3) * v2(3)
@@ -1420,36 +1451,33 @@ subroutine draw_wing_mesh_prismatic(xx0, ddx, mask, mask_color, us, Insect, colo
                     x_g(1) = xx0(1) + dble(ix)*ddx(1)
                     
 
-                    ! ! Now we are in the wing coordinates, project the point the the plane in which the triangle lies so we can calculate the distance from the triangle.
+                    ! Now we are in the wing coordinates, project the point the the plane in which the triangle lies so we can calculate the distance from the triangle.
 
-                    ! x_proj = x_g - DOT_PRODUCT(x_g - P1_g, trinorm) * trinorm
-                    ! dist_inplane = pointTriangleDistance_unsigned(P1_g, P2_g, P3_g, x_proj)
+                    x_proj = x_g - DOT_PRODUCT(x_g - P1_g, trinorm) * trinorm
+                    dist_inplane = pointTriangleDistance_unsigned(P1_g, P2_g, P3_g, x_proj)
 
-                    ! ! calculate the unsigned distance from the plane in which the triangle lies
-                    ! dist_outplane = dabs(DOT_PRODUCT(x_g - P1_g, trinorm))
+                    ! calculate the unsigned distance from the plane in which the triangle lies
+                    dist_outplane = dabs(DOT_PRODUCT(x_g - P1_g, trinorm))
 
 
-                    ! if (dist_outplane < Insect%wings(wingID)%WingThickness * 0.5) then
-                    !     ! point lies in the plane
-                    !     if (dabs(dist_inplane) < Insect%safety) then
-                    !         ! point lies in the plane AND within the triangle
-                    !         phi = 0.0_rk
-                    !     else
-                    !         ! distance from the side faces of the prism
-                    !         phi = dist_inplane
-                    !     end if
-                    ! else
-                    !     if (dabs(dist_inplane) < Insect%safety) then
-                    !         ! distance from the top/bottom surface of the prism
-                    !         phi=dist_outplane
-                    !     else
-                    !         ! distance from the corners of the prism
-                    !         phi = sqrt(dist_inplane ** 2 + dist_outplane ** 2)
-                    !     end if
-                    ! end if
-
-                    phi=pointTriangleDistance_unsigned(P1_g, P2_g, P3_g, x_g) - Insect%wings(wingID)%WingThickness * 0.5
-                    mask_value = step(phi, 0.0_rk, Insect%L_smooth, Insect%safety,  Insect%smoothing_type_int)
+                    if (dist_outplane < Insect%wings(wingID)%WingThickness * 0.5) then
+                        ! point lies in the plane
+                        if (dabs(dist_inplane) < Insect%safety) then
+                            ! point lies in the plane AND within the triangle
+                            phi = 0.0_rk
+                        else
+                            ! distance from the side faces of the prism
+                            phi = dist_inplane
+                        end if
+                    else
+                        if (dabs(dist_inplane) < Insect%safety) then
+                            ! distance from the top/bottom surface of the prism
+                            phi=dist_outplane
+                        else
+                            ! distance from the corners of the prism
+                            phi = sqrt(dist_inplane ** 2 + dist_outplane ** 2)
+                        end if
+                    end if
 
                     ! update only if the new mask value is higher than the one before
                     if ((mask_value > mask(ix,iy,iz)) .and. (mask_value>0.0_rk)) then
